@@ -40,6 +40,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -123,6 +131,17 @@ jobs:
           if "usesCleartextTraffic" not in text:
               text = text.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
           manifest.write_text(text)
+          for gradle in [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")]:
+              if gradle.exists():
+                  g = gradle.read_text()
+                  g = g.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+                  g = g.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 35")
+                  g = g.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
+                  g = g.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 24")
+                  g = g.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+                  g = g.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 35")
+                  gradle.write_text(g)
+                  print("Gradle patched:", gradle)
           print("URL:", url)
           print("Label:", label)
           PY
@@ -181,7 +200,7 @@ jobs:
           set -e
           cd web_to_apk
           flutter pub get
-          flutter build apk --release --build-name="${{ inputs.app_version }}"
+          flutter build apk --release --verbose --build-name="${{ inputs.app_version }}"
           ls -lh build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload APK artifact
