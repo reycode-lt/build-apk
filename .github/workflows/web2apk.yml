@@ -17,6 +17,11 @@ on:
         required: true
         default: com.reycode.webapp
         type: string
+      app_version:
+        description: "Versi aplikasi (contoh 1.0.0)"
+        required: false
+        default: 1.0.0
+        type: string
       icon_url:
         description: "URL icon PNG persegi (boleh kosong)"
         required: false
@@ -128,9 +133,23 @@ jobs:
           ICON_URL: ${{ inputs.icon_url }}
         run: |
           mkdir -p web_to_apk/assets
-          if curl -L --fail --retry 3 --connect-timeout 30 --max-time 120 -A "FlutterBuildBot" "$ICON_URL" -o web_to_apk/assets/icon.png && [ -s web_to_apk/assets/icon.png ]; then
-            file web_to_apk/assets/icon.png
-            echo "ICON_OK=1" >> "$GITHUB_ENV"
+          if curl -L --fail --retry 3 --connect-timeout 30 --max-time 120 -A "FlutterBuildBot" "$ICON_URL" -o web_to_apk/assets/icon-raw && [ -s web_to_apk/assets/icon-raw ]; then
+            file web_to_apk/assets/icon-raw
+            python3 -m pip install --quiet pillow
+            if python3 - <<'PY'
+          from PIL import Image
+          im = Image.open("web_to_apk/assets/icon-raw").convert("RGBA")
+          side = max(im.size)
+          canvas = Image.new("RGBA", (side, side), (255, 255, 255, 255))
+          canvas.paste(im, ((side - im.width) // 2, (side - im.height) // 2), im)
+          canvas.resize((512, 512)).save("web_to_apk/assets/icon.png", "PNG")
+          print("Icon converted to PNG 512x512")
+          PY
+            then
+              echo "ICON_OK=1" >> "$GITHUB_ENV"
+            else
+              echo "Icon tidak valid, lanjut tanpa icon custom"
+            fi
           else
             echo "Icon gagal diunduh, lanjut tanpa icon custom"
           fi
@@ -150,14 +169,19 @@ jobs:
             min_sdk_android: 21
           EOF
           flutter pub get
-          dart run flutter_launcher_icons || echo "Launcher icons gagal, lanjut build"
+          cp -r android/app/src/main/res /tmp/res-backup
+          if ! dart run flutter_launcher_icons; then
+            echo "Launcher icons gagal, kembalikan icon bawaan"
+            rm -rf android/app/src/main/res
+            cp -r /tmp/res-backup android/app/src/main/res
+          fi
 
       - name: Build APK
         run: |
           set -e
           cd web_to_apk
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release --build-name="${{ inputs.app_version }}"
           ls -lh build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload APK artifact
