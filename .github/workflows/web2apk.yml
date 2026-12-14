@@ -4,36 +4,33 @@ on:
   workflow_dispatch:
     inputs:
       web_url:
-        description: Website URL
+        description: "Website URL (contoh https://warungpanel.monikalabs.web.id)"
         required: true
         type: string
       app_name:
-        description: Application name
+        description: Nama aplikasi
         required: true
+        default: ReyCode App
+        type: string
+      package_id:
+        description: "Package ID (contoh com.reycode.warungpanel)"
+        required: true
+        default: com.reycode.webapp
         type: string
       icon_url:
-        description: Application icon URL
-        required: true
+        description: "URL icon PNG persegi (boleh kosong)"
+        required: false
         type: string
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
-    env:
-      FLUTTER_VERSION: "3.47.0"
-      JAVA_VERSION: "17"
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v5
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
@@ -41,243 +38,132 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.47.0"
           channel: stable
           cache: true
 
-      - name: Create Flutter Project
+      - name: Create Flutter WebView project
         env:
           APP_NAME: ${{ inputs.app_name }}
-        run: |
-          set -e
-
-          NAME=$(echo "$APP_NAME" \
-            | tr '[:upper:]' '[:lower:]' \
-            | sed 's/[^a-z0-9_]/_/g' \
-            | sed 's/^[0-9]/app_/')
-
-          if [ -z "$NAME" ]; then
-            NAME="web_to_apk"
-          fi
-
-          flutter create \
-            --platforms=android \
-            --project-name "$NAME" \
-            web_to_apk
-
-      - name: Configure WebView
-        env:
+          PACKAGE_ID: ${{ inputs.package_id }}
           WEB_URL: ${{ inputs.web_url }}
         run: |
           set -e
-
+          ORG=$(echo "$PACKAGE_ID" | rev | cut -d. -f2- | rev)
+          NAME=$(echo "$PACKAGE_ID" | rev | cut -d. -f1 | rev | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_]/_/g')
+          case "$NAME" in [0-9]*) NAME="app_$NAME";; esac
+          [ -z "$ORG" ] && ORG="com.reycode"
+          [ -z "$NAME" ] && NAME="webapp"
+          flutter create --platforms=android --org "$ORG" --project-name "$NAME" web_to_apk
           cd web_to_apk
-
           flutter pub add webview_flutter
-
           python3 - <<'PY'
           from pathlib import Path
-          import os
-
+          import os, json
           url = os.environ["WEB_URL"]
-
-          main = f'''import 'package:flutter/material.dart';
+          if not url.startswith(("http://", "https://")):
+              url = "https://" + url
+          main = """import 'package:flutter/material.dart';
           import 'package:webview_flutter/webview_flutter.dart';
 
-          void main() {{
+          void main() {
             WidgetsFlutterBinding.ensureInitialized();
             runApp(const WebToApkApp());
-          }}
+          }
 
-          class WebToApkApp extends StatefulWidget {{
-            const WebToApkApp({{super.key}});
-
+          class WebToApkApp extends StatefulWidget {
+            const WebToApkApp({super.key});
             @override
             State<WebToApkApp> createState() => _WebToApkAppState();
-          }}
+          }
 
-          class _WebToApkAppState extends State<WebToApkApp> {{
+          class _WebToApkAppState extends State<WebToApkApp> {
             late final WebViewController controller;
-
             @override
-            void initState() {{
+            void initState() {
               super.initState();
-
               controller = WebViewController()
                 ..setJavaScriptMode(JavaScriptMode.unrestricted)
-                ..setNavigationDelegate(
-                  NavigationDelegate(
-                    onWebResourceError: (error) {{
-                      debugPrint(error.description);
-                    }},
-                  ),
-                )
-                ..loadRequest(Uri.parse({url!r}));
-            }}
-
+                ..setNavigationDelegate(NavigationDelegate(
+                  onWebResourceError: (error) => debugPrint(error.description),
+                ))
+                ..loadRequest(Uri.parse(URL_HERE));
+            }
             @override
-            Widget build(BuildContext context) {{
+            Widget build(BuildContext context) {
               return MaterialApp(
                 debugShowCheckedModeBanner: false,
-                home: Scaffold(
-                  body: SafeArea(
-                    child: WebViewWidget(
-                      controller: controller,
-                    ),
+                home: PopScope(
+                  canPop: false,
+                  onPopInvokedWithResult: (didPop, result) async {
+                    if (await controller.canGoBack()) {
+                      await controller.goBack();
+                    }
+                  },
+                  child: Scaffold(
+                    body: SafeArea(child: WebViewWidget(controller: controller)),
                   ),
                 ),
               );
-            }}
-          }}
-          '''
-
+            }
+          }
+          """.replace("URL_HERE", json.dumps(url))
           Path("lib/main.dart").write_text(main)
-
-      - name: Configure Android
-        run: |
-          set -e
-
-          cd web_to_apk
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("android/app/src/main/AndroidManifest.xml")
-          text = p.read_text()
-
-          permission = '    <uses-permission android:name="android.permission.INTERNET" />'
-
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
           if "android.permission.INTERNET" not in text:
-              marker = '<application'
-              if marker in text:
-                  text = text.replace(
-                      marker,
-                      permission + "\n\n    " + marker,
-                      1
-                  )
-              else:
-                  raise SystemExit("Tag application tidak ditemukan")
-
-          p.write_text(text)
+              text = text.replace("<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
+          label = os.environ["APP_NAME"].replace('"', "")
+          import re
+          text = re.sub(r'android:label="[^"]*"', f'android:label="{label}"', text, count=1)
+          if "usesCleartextTraffic" not in text:
+              text = text.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+          manifest.write_text(text)
+          print("URL:", url)
+          print("Label:", label)
           PY
 
-          sed -n '1,80p' android/app/src/main/AndroidManifest.xml
-
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-
-          ET.parse("android/app/src/main/AndroidManifest.xml")
-
-          print("AndroidManifest.xml valid")
-          PY
-
-      - name: Download Icon
+      - name: Download icon
+        if: inputs.icon_url != ''
         env:
           ICON_URL: ${{ inputs.icon_url }}
         run: |
-          set -e
-
           mkdir -p web_to_apk/assets
+          if curl -L --fail --retry 3 --connect-timeout 30 --max-time 120 -A "FlutterBuildBot" "$ICON_URL" -o web_to_apk/assets/icon.png && [ -s web_to_apk/assets/icon.png ]; then
+            file web_to_apk/assets/icon.png
+            echo "ICON_OK=1" >> "$GITHUB_ENV"
+          else
+            echo "Icon gagal diunduh, lanjut tanpa icon custom"
+          fi
 
-          curl \
-            --location \
-            --fail \
-            --retry 5 \
-            --retry-delay 2 \
-            --connect-timeout 30 \
-            --max-time 120 \
-            -A "FlutterBuildBot/1.0" \
-            "$ICON_URL" \
-            --output web_to_apk/assets/icon.png
-
-          test -s web_to_apk/assets/icon.png
-
-          file web_to_apk/assets/icon.png
-
-      - name: Configure Launcher Icon
+      - name: Configure launcher icon
+        if: env.ICON_OK == '1'
         run: |
           set -e
-
           cd web_to_apk
-
           flutter pub add --dev flutter_launcher_icons
+          cat >> pubspec.yaml <<'EOF'
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import yaml
-
-          p = Path("pubspec.yaml")
-          data = yaml.safe_load(p.read_text()) or {}
-
-          data["flutter_launcher_icons"] = {
-              "android": True,
-              "ios": False,
-              "image_path": "assets/icon.png",
-              "min_sdk_android": 21
-          }
-
-          class Dumper(yaml.SafeDumper):
-              pass
-
-          Dumper.ignore_aliases = lambda self, data: True
-
-          p.write_text(
-              yaml.safe_dump(
-                  data,
-                  sort_keys=False,
-                  allow_unicode=True,
-                  default_flow_style=False
-              )
-          )
-          PY
-
-          echo "===== PUBSPEC ====="
-          cat pubspec.yaml
-
-          echo "===== ICON ====="
-          file assets/icon.png
-
+          flutter_launcher_icons:
+            android: true
+            ios: false
+            image_path: "assets/icon.png"
+            min_sdk_android: 21
+          EOF
           flutter pub get
-
-          dart run flutter_launcher_icons -f pubspec.yaml
+          dart run flutter_launcher_icons || echo "Launcher icons gagal, lanjut build"
 
       - name: Build APK
         run: |
           set -e
-
           cd web_to_apk
-
-          flutter clean
           flutter pub get
+          flutter build apk --release
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
 
-          flutter build apk \
-            --release \
-            --android-skip-build-dependency-validation
-
-      - name: Verify APK
-        run: |
-          set -e
-
-          APK="web_to_apk/build/app/outputs/flutter-apk/app-release.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "APK tidak ditemukan."
-
-            find web_to_apk/build \
-              -type f \
-              -name "*.apk" \
-              -print \
-              2>/dev/null || true
-
-            exit 1
-          fi
-
-          ls -lh "$APK"
-
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: web2apk-${{ github.run_number }}
           path: web_to_apk/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
